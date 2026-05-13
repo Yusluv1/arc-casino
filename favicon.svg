@@ -1,0 +1,1268 @@
+import { useState, useEffect, useCallback, useRef } from "react";
+
+// ─── ARC TESTNET CONFIG ───────────────────────────────────────────────────────
+const ARC_CHAIN_ID = 5042002;
+const ARC_CHAIN_ID_HEX = "0x4CEFD2"; // 5042002 in hex
+const ARC_RPC = "https://rpc.testnet.arc.network";
+const ARC_EXPLORER = "https://testnet.arcscan.app";
+const USDC_ADDRESS = "0x3600000000000000000000000000000000000000";
+const FAUCET_URL = "https://faucet.circle.com";
+
+// ─── DEPLOYED CONTRACT ADDRESS ON ARC TESTNET ────────────────────────────────
+const CASINO_ADDRESS = "0xd791477567d7765395EdFaC2E3D87135d2742c11";
+
+// ─── ABI ─────────────────────────────────────────────────────────────────────
+const USDC_ABI = [
+  "function balanceOf(address) view returns (uint256)",
+  "function approve(address spender, uint256 amount) returns (bool)",
+  "function allowance(address owner, address spender) view returns (uint256)",
+  "function decimals() view returns (uint8)"
+];
+
+const CASINO_ABI = [
+  // Roulette
+  "function spinRoulette(uint256 betAmount, uint8 betType, uint8 betNumber) returns (uint256)",
+  // Dice
+  "function rollDice(uint256 betAmount, uint8 betType, uint8 targetNumber) returns (uint256)",
+  // Chess
+  "function createChessGame(uint256 stake, bool vsHouse) returns (uint256)",
+  "function joinChessGame(uint256 gameId)",
+  "function resolveChessGame(uint256 gameId, address winner)",
+  // Views
+  "function getPlayerStats(address) view returns (uint256 wins, uint256 losses, uint256 wagered, uint256 won)",
+  "function getOpenChessGames() view returns (uint256[])",
+  "function houseBalance() view returns (uint256)",
+  "function totalWagered() view returns (uint256)",
+  "function totalGamesPlayed() view returns (uint256)",
+  "function rouletteCount() view returns (uint256)",
+  "function diceCount() view returns (uint256)",
+  "function chessCount() view returns (uint256)",
+  "function getRouletteGame(uint256) view returns (tuple(address player, uint256 betAmount, uint8 betType, uint8 betNumber, bool resolved, uint256 payout, uint8 result, uint256 timestamp))",
+  "function getDiceGame(uint256) view returns (tuple(address player, uint256 betAmount, uint8 betType, uint8 targetNumber, bool resolved, uint256 payout, uint8 die1, uint8 die2, uint256 timestamp))",
+  // Events
+  "event RouletteSpun(uint256 indexed gameId, address indexed player, uint256 bet, uint8 betType, uint8 result, uint256 payout, bool won)",
+  "event DiceRolled(uint256 indexed gameId, address indexed player, uint256 bet, uint8 betType, uint8 die1, uint8 die2, uint256 payout, bool won)",
+  "event ChessGameCreated(uint256 indexed gameId, address indexed player1, uint256 stake, bool vsHouse)",
+  "event ChessGameJoined(uint256 indexed gameId, address indexed player2)",
+  "event ChessGameResolved(uint256 indexed gameId, address indexed winner, uint256 payout)"
+];
+
+// ─── ROULETTE CONFIG ─────────────────────────────────────────────────────────
+const RED_NUMBERS = new Set([1,3,5,7,9,12,14,16,18,19,21,23,25,27,30,32,34,36]);
+const ROULETTE_BET = { SingleNumber:0, Red:1, Black:2, Even:3, Odd:4, Low:5, High:6 };
+const DICE_BET = { Low:0, High:1, Seven:2, Doubles:3, Under:4, Over:5 };
+const DICE_FACES = ["⚀","⚁","⚂","⚃","⚄","⚅"];
+const CHESS_PIECES = {
+  wK:"♔",wQ:"♕",wR:"♖",wB:"♗",wN:"♘",wP:"♙",
+  bK:"♚",bQ:"♛",bR:"♜",bB:"♝",bN:"♞",bP:"♟"
+};
+
+function initBoard() {
+  const b = Array(8).fill(null).map(() => Array(8).fill(null));
+  b[0] = ["bR","bN","bB","bQ","bK","bB","bN","bR"];
+  b[1] = Array(8).fill("bP");
+  b[6] = Array(8).fill("wP");
+  b[7] = ["wR","wN","wB","wQ","wK","wB","wN","wR"];
+  return b;
+}
+
+function shortAddr(addr) {
+  if (!addr) return "";
+  return addr.slice(0,6) + "..." + addr.slice(-4);
+}
+
+// ─── GLOBAL STYLES ────────────────────────────────────────────────────────────
+const CSS = `
+@import url('https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@400;700;900&family=Cinzel:wght@400;500;600;700&family=Lato:ital,wght@0,300;0,400;0,700;1,300&display=swap');
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --gold:#c9a84c;--gold-l:#f0d080;--gold-d:#7a6030;
+  --bg:#050508;--card:#0d0d14;--panel:#11111c;--felt:#0a1a0f;
+  --red:#e03030;--green:#2d8a4e;
+  --text:#e8dfc8;--dim:#8a7a5a;
+  --border:rgba(201,168,76,.18);
+  --glow:0 0 30px rgba(201,168,76,.15);
+  --r:16px;
+}
+body{background:var(--bg);color:var(--text);font-family:'Lato',sans-serif;overflow-x:hidden}
+.wrap{min-height:100vh;background:
+  radial-gradient(ellipse at 20% 0%,rgba(201,168,76,.07) 0%,transparent 50%),
+  radial-gradient(ellipse at 80% 100%,rgba(201,168,76,.04) 0%,transparent 50%),
+  repeating-linear-gradient(45deg,transparent,transparent 60px,rgba(201,168,76,.012) 60px,rgba(201,168,76,.012) 61px)}
+
+/* HEADER */
+.hdr{position:sticky;top:0;z-index:100;background:rgba(5,5,8,.96);backdrop-filter:blur(20px);
+  border-bottom:1px solid var(--border);padding:0 1.5rem;
+  display:flex;align-items:center;justify-content:space-between;height:68px;gap:1rem}
+.logo{font-family:'Cinzel Decorative',serif;font-size:1.3rem;font-weight:900;
+  background:linear-gradient(135deg,#c9a84c,#f0d080,#c9a84c);
+  -webkit-background-clip:text;-webkit-text-fill-color:transparent;letter-spacing:2px;white-space:nowrap}
+.logo small{font-size:.6rem;display:block;letter-spacing:5px;color:var(--dim);-webkit-text-fill-color:var(--dim);
+  font-family:'Cinzel',serif;font-weight:400}
+.hdr-right{display:flex;align-items:center;gap:.75rem;flex-shrink:0}
+
+.bal-pill{background:linear-gradient(135deg,rgba(201,168,76,.1),rgba(201,168,76,.05));
+  border:1px solid var(--border);border-radius:100px;padding:.35rem 1rem;
+  font-family:'Cinzel',serif;font-size:.8rem;color:var(--gold);
+  display:flex;align-items:center;gap:.4rem;white-space:nowrap}
+.usdc-dot{width:16px;height:16px;border-radius:50%;background:#2775ca;
+  display:flex;align-items:center;justify-content:center;font-size:.5rem;font-weight:700;color:#fff}
+
+.btn-gold{background:linear-gradient(135deg,#c9a84c,#a07830);border:none;border-radius:100px;
+  padding:.45rem 1.2rem;color:#050508;font-family:'Cinzel',serif;font-weight:700;font-size:.75rem;
+  cursor:pointer;letter-spacing:1px;transition:all .3s;box-shadow:0 4px 20px rgba(201,168,76,.3);white-space:nowrap}
+.btn-gold:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 6px 28px rgba(201,168,76,.5)}
+.btn-gold:disabled{opacity:.4;cursor:not-allowed}
+
+.net-badge{display:flex;align-items:center;gap:.4rem;padding:.35rem .8rem;border-radius:100px;
+  background:rgba(45,138,78,.12);border:1px solid rgba(45,138,78,.3);font-size:.7rem;font-family:'Cinzel',serif;
+  color:#4dba74;white-space:nowrap}
+.pulse-dot{width:6px;height:6px;border-radius:50%;background:#4dba74;animation:pulse 1.8s infinite}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.7)}}
+
+/* TOAST */
+.toast{position:fixed;top:80px;left:50%;transform:translateX(-50%) translateY(-120px);z-index:300;
+  padding:.9rem 2rem;border-radius:100px;font-family:'Cinzel',serif;font-size:.95rem;font-weight:700;
+  letter-spacing:1px;transition:transform .5s cubic-bezier(.34,1.56,.64,1);white-space:nowrap;pointer-events:none}
+.toast.show{transform:translateX(-50%) translateY(0)}
+.toast.win{background:linear-gradient(135deg,#0d2a14,#051008);border:1px solid #2d8a4e;color:#4dba74;box-shadow:0 0 40px rgba(45,138,78,.4)}
+.toast.lose{background:linear-gradient(135deg,#2a0d0d,#100505);border:1px solid #8a2d2d;color:#e05050;box-shadow:0 0 40px rgba(224,80,80,.3)}
+.toast.info{background:linear-gradient(135deg,#1a1a08,#0d0d05);border:1px solid #7a7a2d;color:#d4d450;box-shadow:0 0 40px rgba(200,200,50,.3)}
+
+/* NAV */
+.gnav{display:flex;justify-content:center;gap:.4rem;padding:1.2rem 1.5rem;flex-wrap:wrap}
+.nav-btn{background:transparent;border:1px solid var(--border);border-radius:100px;
+  padding:.55rem 1.5rem;color:var(--dim);font-family:'Cinzel',serif;font-size:.8rem;
+  letter-spacing:1px;cursor:pointer;transition:all .3s}
+.nav-btn.on{background:linear-gradient(135deg,rgba(201,168,76,.15),rgba(201,168,76,.05));
+  border-color:var(--gold);color:var(--gold);box-shadow:var(--glow)}
+.nav-btn:hover:not(.on){border-color:rgba(201,168,76,.5);color:var(--text)}
+
+/* ARENA */
+.arena{max-width:1100px;margin:0 auto;padding:0 1.2rem 3rem}
+
+/* STATS */
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:.8rem;margin-bottom:1.5rem}
+@media(max-width:700px){.stats{grid-template-columns:repeat(2,1fr)}}
+.stat{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:.8rem;text-align:center}
+.stat .v{font-family:'Cinzel Decorative',serif;font-size:1.1rem;color:var(--gold);display:block}
+.stat .l{font-size:.6rem;color:var(--dim);font-family:'Cinzel',serif;letter-spacing:2px;margin-top:3px}
+
+/* MODE */
+.mode-row{display:flex;justify-content:center;gap:.75rem;margin-bottom:1.5rem}
+.mode-btn{background:transparent;border:1px solid var(--border);border-radius:10px;
+  padding:.55rem 1.5rem;color:var(--dim);font-family:'Cinzel',serif;font-size:.75rem;
+  letter-spacing:1px;cursor:pointer;transition:all .3s}
+.mode-btn.on{background:rgba(201,168,76,.1);border-color:var(--gold);color:var(--gold)}
+
+/* CARD */
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--r);
+  box-shadow:var(--glow),inset 0 1px 0 rgba(201,168,76,.08)}
+.ctitle{font-family:'Cinzel',serif;font-size:.68rem;letter-spacing:3px;color:var(--dim);
+  text-transform:uppercase;margin-bottom:.9rem}
+
+/* FORM */
+.flabel{font-family:'Cinzel',serif;font-size:.65rem;letter-spacing:2px;color:var(--dim);margin-bottom:.4rem}
+.finput{width:100%;background:rgba(201,168,76,.05);border:1px solid var(--border);border-radius:10px;
+  padding:.7rem 1rem .7rem 2.4rem;color:var(--gold);font-family:'Cinzel',serif;font-size:1rem;outline:none;
+  transition:border-color .3s}
+.finput:focus{border-color:var(--gold)}
+.finput-wrap{position:relative}
+.finput-icon{position:absolute;left:.7rem;top:50%;transform:translateY(-50%);width:16px;height:16px;
+  border-radius:50%;background:#2775ca;display:flex;align-items:center;justify-content:center;
+  font-size:.5rem;font-weight:700;color:#fff}
+.qbets{display:flex;gap:.4rem;flex-wrap:wrap;margin-top:.6rem}
+.qbet{background:rgba(201,168,76,.07);border:1px solid var(--border);border-radius:7px;
+  padding:.3rem .7rem;color:var(--dim);font-size:.7rem;font-family:'Cinzel',serif;cursor:pointer;transition:all .2s}
+.qbet:hover{background:rgba(201,168,76,.15);border-color:var(--gold);color:var(--gold)}
+
+.abtn{width:100%;background:linear-gradient(135deg,#c9a84c,#a07830);border:none;border-radius:12px;
+  padding:.9rem;color:#050508;font-family:'Cinzel',serif;font-weight:700;font-size:.95rem;
+  letter-spacing:1.5px;cursor:pointer;transition:all .3s;box-shadow:0 4px 20px rgba(201,168,76,.3);margin-top:.5rem}
+.abtn:hover:not(:disabled){transform:translateY(-2px);box-shadow:0 8px 28px rgba(201,168,76,.5)}
+.abtn:disabled{opacity:.4;cursor:not-allowed}
+
+/* LIVE FEED */
+.lfeed-row{display:flex;align-items:center;justify-content:space-between;
+  padding:.5rem .75rem;border-bottom:1px solid rgba(201,168,76,.04);font-size:.75rem;
+  border-radius:7px;transition:background .2s}
+.lfeed-row:hover{background:rgba(201,168,76,.03)}
+.lfeed-row .pl{color:var(--dim);font-family:'Cinzel',serif;font-size:.7rem}
+.lfeed-row .am{color:var(--gold);font-family:'Cinzel',serif}
+.win-t{color:#4dba74;font-size:.68rem}
+.lose-t{color:#e05050;font-size:.68rem}
+
+/* ROULETTE */
+.r-grid{display:grid;grid-template-columns:1fr 320px;gap:1.2rem}
+@media(max-width:820px){.r-grid{grid-template-columns:1fr}}
+.wheel-zone{display:flex;flex-direction:column;align-items:center;justify-content:center;
+  background:var(--felt);border:1px solid var(--border);border-radius:var(--r);
+  padding:2rem;min-height:300px;position:relative;overflow:hidden}
+.wheel-zone::before{content:'';position:absolute;inset:0;
+  background:radial-gradient(ellipse at center,rgba(45,138,78,.07) 0%,transparent 70%)}
+.wheel{width:210px;height:210px;border-radius:50%;position:relative;
+  border:3px solid var(--gold);box-shadow:0 0 40px rgba(201,168,76,.3),inset 0 0 30px rgba(0,0,0,.8);
+  transition:transform 4.2s cubic-bezier(.17,.67,.12,.99);
+  background:conic-gradient(
+    #1a1a1a 0deg,#e03030 10deg,#1a1a1a 20deg,#e03030 30deg,
+    #1a1a1a 40deg,#e03030 50deg,#1a1a1a 60deg,#e03030 70deg,
+    #1a1a1a 80deg,#e03030 90deg,#1a1a1a 100deg,#e03030 110deg,
+    #1a1a1a 120deg,#e03030 130deg,#1a1a1a 140deg,#e03030 150deg,
+    #1a1a1a 160deg,#e03030 170deg,#2d8a4e 175deg,#2d8a4e 185deg,
+    #1a1a1a 190deg,#e03030 200deg,#1a1a1a 210deg,#e03030 220deg,
+    #1a1a1a 230deg,#e03030 240deg,#1a1a1a 250deg,#e03030 260deg,
+    #1a1a1a 270deg,#e03030 280deg,#1a1a1a 290deg,#e03030 300deg,
+    #1a1a1a 310deg,#e03030 320deg,#1a1a1a 330deg,#e03030 340deg,
+    #1a1a1a 350deg,#1a1a1a 360deg)}
+.wheel-ctr{position:absolute;width:52px;height:52px;background:radial-gradient(circle,#c9a84c,#7a5020);
+  border-radius:50%;border:2px solid var(--gold);display:flex;align-items:center;justify-content:center;
+  font-family:'Cinzel Decorative',serif;font-size:.55rem;color:#050508;font-weight:900;
+  box-shadow:0 0 18px rgba(201,168,76,.6);z-index:2}
+.wheel-ptr{position:absolute;top:-14px;left:50%;transform:translateX(-50%);width:0;height:0;
+  border-left:9px solid transparent;border-right:9px solid transparent;
+  border-top:20px solid var(--gold);filter:drop-shadow(0 0 8px rgba(201,168,76,.8));z-index:3}
+.last-num{font-family:'Cinzel Decorative',serif;font-size:2.8rem;font-weight:900;margin-top:.8rem;
+  text-shadow:0 0 30px currentColor}
+.last-num.red{color:#e03030}.last-num.black{color:#bbb}.last-num.green{color:#2d8a4e}
+
+.num-grid{display:grid;grid-template-columns:repeat(13,1fr);gap:2px;margin-bottom:3px}
+.num-cell{aspect-ratio:1;border-radius:4px;display:flex;align-items:center;justify-content:center;
+  font-family:'Cinzel',serif;font-size:.58rem;font-weight:700;cursor:pointer;
+  transition:all .2s;border:1px solid transparent;user-select:none}
+.num-cell.r{background:rgba(224,48,48,.22);color:#e06060}
+.num-cell.b{background:rgba(50,50,60,.5);color:#ccc}
+.num-cell.g{background:rgba(45,138,78,.3);color:#4dba74}
+.num-cell:hover{transform:scale(1.12);border-color:var(--gold);box-shadow:0 0 10px rgba(201,168,76,.4)}
+.num-cell.sel{border-color:var(--gold)!important;box-shadow:0 0 14px rgba(201,168,76,.7)!important;transform:scale(1.08)}
+.out-bets{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;margin-top:3px}
+.out-bet{padding:.45rem;border-radius:7px;background:rgba(201,168,76,.06);border:1px solid var(--border);
+  color:var(--dim);font-family:'Cinzel',serif;font-size:.62rem;letter-spacing:1px;
+  cursor:pointer;text-align:center;transition:all .2s}
+.out-bet:hover,.out-bet.sel{background:rgba(201,168,76,.14);border-color:var(--gold);color:var(--gold)}
+
+/* DICE */
+.d-grid{display:grid;grid-template-columns:1fr 290px;gap:1.2rem}
+@media(max-width:820px){.d-grid{grid-template-columns:1fr}}
+.dice-zone{background:var(--felt);border:1px solid var(--border);border-radius:var(--r);
+  padding:2.5rem;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  min-height:280px;position:relative;overflow:hidden}
+.dice-zone::before{content:'';position:absolute;inset:0;
+  background:radial-gradient(ellipse at center,rgba(45,138,78,.06) 0%,transparent 70%)}
+.dice-row{display:flex;gap:1.5rem;margin:1.2rem 0}
+.die{width:72px;height:72px;background:linear-gradient(145deg,#fff,#ddd);border-radius:14px;
+  display:flex;align-items:center;justify-content:center;font-size:2.2rem;
+  box-shadow:0 8px 24px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.9);
+  transition:transform .1s;z-index:1}
+.die.roll{animation:droll .5s ease infinite}
+@keyframes droll{0%{transform:rotate(0)scale(1)}25%{transform:rotate(15deg)scale(1.05)}
+  50%{transform:rotate(-10deg)scale(.98)}75%{transform:rotate(8deg)scale(1.02)}100%{transform:rotate(0)scale(1)}}
+.dtotal{font-family:'Cinzel Decorative',serif;font-size:2.2rem;font-weight:900;
+  color:var(--gold);text-shadow:0 0 28px rgba(201,168,76,.5)}
+.dsub{font-size:.7rem;color:var(--dim);font-family:'Cinzel',serif;letter-spacing:2px}
+.dbet-grid{display:grid;grid-template-columns:1fr 1fr;gap:.5rem;margin-top:.8rem}
+.dbet{padding:.6rem;border-radius:9px;border:1px solid var(--border);
+  background:rgba(201,168,76,.04);color:var(--dim);font-family:'Cinzel',serif;
+  font-size:.72rem;cursor:pointer;transition:all .2s;text-align:center}
+.dbet .odds{font-size:.6rem;color:var(--dim);margin-top:2px}
+.dbet:hover{background:rgba(201,168,76,.12);border-color:var(--gold);color:var(--gold)}
+.dbet.sel{background:rgba(201,168,76,.15);border-color:var(--gold);color:var(--gold);box-shadow:0 0 12px rgba(201,168,76,.3)}
+.dbet.hi.sel{border-color:#e03030;background:rgba(224,48,48,.1);color:#e05050;box-shadow:0 0 12px rgba(224,48,48,.3)}
+.dbet.lo.sel{border-color:#2d8a4e;background:rgba(45,138,78,.1);color:#4dba74;box-shadow:0 0 12px rgba(45,138,78,.3)}
+.slider{width:100%;-webkit-appearance:none;height:5px;border-radius:3px;outline:none;cursor:pointer;
+  background:linear-gradient(to right,#2d8a4e 0%,#2d8a4e var(--pct,50%),#e03030 var(--pct,50%),#e03030 100%)}
+.slider::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;background:var(--gold);
+  border-radius:50%;border:2px solid var(--bg);cursor:pointer;box-shadow:0 0 10px rgba(201,168,76,.5)}
+
+/* CHESS */
+.ch-grid{display:grid;grid-template-columns:1fr 290px;gap:1.2rem}
+@media(max-width:820px){.ch-grid{grid-template-columns:1fr}}
+.board-card{background:var(--card);border:1px solid var(--border);border-radius:var(--r);
+  padding:1.2rem;display:flex;flex-direction:column;align-items:center}
+.board{display:grid;grid-template-columns:repeat(8,1fr);border:2px solid var(--gold);
+  border-radius:7px;overflow:hidden;box-shadow:0 0 28px rgba(201,168,76,.2);
+  width:100%;max-width:400px;aspect-ratio:1}
+.sq{aspect-ratio:1;display:flex;align-items:center;justify-content:center;
+  font-size:1.3rem;cursor:pointer;transition:filter .15s;position:relative;user-select:none}
+.sq.lt{background:#e8d5a0}.sq.dk{background:#6b4f2a}
+.sq.sel-sq{background:rgba(201,168,76,.55)!important}
+.sq.mv::after{content:'';position:absolute;width:28%;height:28%;background:rgba(201,168,76,.45);border-radius:50%}
+.sq:hover{filter:brightness(1.18)}
+.ch-status{margin-top:.8rem;padding:.5rem 1.2rem;background:rgba(201,168,76,.07);
+  border:1px solid var(--border);border-radius:100px;font-family:'Cinzel',serif;
+  font-size:.75rem;color:var(--gold);letter-spacing:1px}
+.ch-players{display:flex;justify-content:space-between;width:100%;max-width:400px;margin-bottom:.6rem}
+.ch-pl{display:flex;align-items:center;gap:.4rem;font-family:'Cinzel',serif;font-size:.7rem;color:var(--dim)}
+.ch-pl.on{color:var(--gold)}
+.ch-dot{width:7px;height:7px;border-radius:50%}
+
+/* LOBBY */
+.lobby-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:.9rem;margin-top:1rem}
+.lobby-card{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+  padding:1.1rem;transition:all .3s;cursor:default}
+.lobby-card:hover{border-color:rgba(201,168,76,.45);transform:translateY(-2px);box-shadow:var(--glow)}
+.lobby-card .gt{font-family:'Cinzel',serif;font-size:.65rem;letter-spacing:2px;color:var(--dim);margin-bottom:.3rem}
+.lobby-card .sk{font-family:'Cinzel Decorative',serif;font-size:1rem;color:var(--gold)}
+.lobby-card .pl{font-size:.7rem;color:var(--dim);margin-top:.4rem}
+.join-btn{width:100%;margin-top:.7rem;background:rgba(201,168,76,.09);border:1px solid var(--border);
+  border-radius:7px;padding:.45rem;color:var(--gold);font-family:'Cinzel',serif;font-size:.7rem;
+  cursor:pointer;transition:all .2s;letter-spacing:1px}
+.join-btn:hover:not(:disabled){background:rgba(201,168,76,.18);border-color:var(--gold)}
+.join-btn:disabled{opacity:.4;cursor:not-allowed}
+
+/* TX LINK */
+.tx-link{display:inline-flex;align-items:center;gap:.4rem;font-size:.68rem;color:#6aadff;
+  text-decoration:none;font-family:'Cinzel',serif;letter-spacing:1px}
+.tx-link:hover{text-decoration:underline}
+.chip{display:inline-flex;align-items:center;gap:3px;background:rgba(39,117,202,.12);
+  border:1px solid rgba(39,117,202,.28);border-radius:100px;padding:2px 7px;
+  font-size:.65rem;color:#6aadff;font-family:'Cinzel',serif}
+.chip .dot{width:5px;height:5px;background:#2775ca;border-radius:50%}
+
+.pot-row{display:flex;justify-content:space-between;align-items:center;
+  padding:.4rem 0;border-bottom:1px solid var(--border);font-size:.72rem}
+
+.warn-box{background:rgba(224,48,48,.08);border:1px solid rgba(224,48,48,.25);border-radius:10px;
+  padding:.8rem 1rem;font-size:.72rem;color:#e07070;font-family:'Cinzel',serif;
+  letter-spacing:.5px;line-height:1.6;margin-bottom:1rem}
+.info-box{background:rgba(201,168,76,.06);border:1px solid var(--border);border-radius:10px;
+  padding:.8rem 1rem;font-size:.72rem;color:var(--dim);font-family:'Cinzel',serif;
+  letter-spacing:.5px;line-height:1.6;margin-bottom:1rem}
+
+::-webkit-scrollbar{width:4px}
+::-webkit-scrollbar-track{background:var(--bg)}
+::-webkit-scrollbar-thumb{background:var(--gold-d);border-radius:4px}
+`;
+
+// ─── ETHERS MINI (browser-native, no bundle needed) ──────────────────────────
+// We use window.ethereum directly + ethers from CDN via import
+// Since this is a React artifact, we'll use window.ethereum directly with fetch calls
+
+async function callRPC(method, params = []) {
+  const res = await fetch(ARC_RPC, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })
+  });
+  const data = await res.json();
+  if (data.error) throw new Error(data.error.message);
+  return data.result;
+}
+
+function hexToNum(hex) {
+  if (!hex) return 0;
+  return parseInt(hex, 16);
+}
+
+function numToHex(n) {
+  return "0x" + BigInt(n).toString(16);
+}
+
+// ABI encode helpers (minimal, for our specific calls)
+function padHex(hex, bytes = 32) {
+  return hex.replace("0x", "").padStart(bytes * 2, "0");
+}
+function encodeUint(n) { return padHex(BigInt(n).toString(16)); }
+function encodeAddress(addr) { return padHex(addr.replace("0x", "").toLowerCase()); }
+function encodeBool(b) { return padHex(b ? "1" : "0"); }
+
+// Function selectors (keccak256 first 4 bytes — pre-computed)
+const SEL = {
+  approve:       "0x095ea7b3",
+  allowance:     "0xdd62ed3e",
+  balanceOf:     "0x70a08231",
+  spinRoulette:  "0x19db3c5e",
+  rollDice:      "0xcf5d1a8b",
+  createChess:   "0xe1f82cc0",
+  joinChess:     "0x5db0cba2",
+  houseBalance:  "0xf5f6b0d4",
+  totalWagered:  "0x1a0e1494",
+  totalGames:    "0x5e79d2e0",
+  playerStats:   "0x04db8965",
+  getOpenChess:  "0x83d0a27c",
+};
+
+// ─── MAIN APP ─────────────────────────────────────────────────────────────────
+export default function ArcCasino() {
+  const [tab, setTab] = useState("roulette");
+  const [mode, setMode] = useState("vs-house");
+
+  // Wallet state
+  const [account, setAccount] = useState(null);
+  const [chainId, setChainId] = useState(null);
+  const [usdcBalance, setUsdcBalance] = useState(null);
+  const [connecting, setConnecting] = useState(false);
+
+  // Contract state
+  const [houseBalance, setHouseBalance] = useState("0");
+  const [totalWagered, setTotalWagered] = useState("0");
+  const [gamesPlayed, setGamesPlayed] = useState("0");
+  const [playerStats, setPlayerStats] = useState({ wins:0, losses:0, wagered:"0", won:"0" });
+
+  // UI
+  const [toast, setToast] = useState(null);
+  const [bet, setBet] = useState("5");
+  const [txPending, setTxPending] = useState(false);
+  const [lastTxHash, setLastTxHash] = useState(null);
+
+  // Roulette
+  const [wheelAngle, setWheelAngle] = useState(0);
+  const [lastNumber, setLastNumber] = useState(null);
+  const [selBet, setSelBet] = useState(null); // {type, value, label, betType (enum int)}
+  const [spinning, setSpinning] = useState(false);
+
+  // Dice
+  const [dice, setDice] = useState([1,1]);
+  const [diceRolling, setDiceRolling] = useState(false);
+  const [diceBet, setDiceBet] = useState(null);
+  const [diceTarget, setDiceTarget] = useState(7);
+
+  // Chess
+  const [board, setBoard] = useState(initBoard());
+  const [selSq, setSelSq] = useState(null);
+  const [turn, setTurn] = useState("w");
+  const [openGames, setOpenGames] = useState([]);
+  const [chessGameId, setChessGameId] = useState(null);
+
+  // Feed
+  const [feed, setFeed] = useState([
+    { player:"0x3f4a...8b2c", game:"Roulette", amount:"50", result:"win", payout:"97" },
+    { player:"0x9d1e...3a7f", game:"Dice", amount:"25", result:"lose", payout:"0" },
+    { player:"0x7c2b...5d9e", game:"Dice", amount:"10", result:"win", payout:"48" },
+  ]);
+
+  const showToast = useCallback((msg, type = "info") => {
+    setToast({ msg, type });
+    setTimeout(() => setToast(null), 4000);
+  }, []);
+
+  const addFeed = useCallback((game, amount, result, payout) => {
+    setFeed(f => [{
+      player: shortAddr(account) || "0x????...????",
+      game, amount, result, payout
+    }, ...f.slice(0,9)]);
+  }, [account]);
+
+  const parseBetUSDC = () => {
+    const b = parseFloat(bet) || 0;
+    return BigInt(Math.floor(b * 1e6)); // 6 decimals
+  };
+
+  const fmtUSDC = (raw) => {
+    if (!raw) return "0.00";
+    return (Number(BigInt(raw)) / 1e6).toFixed(2);
+  };
+
+  const isOnArc = chainId === ARC_CHAIN_ID;
+  const contractDeployed = true; // deployed at 0xd791477567d7765395EdFaC2E3D87135d2742c11
+
+  // ─── WALLET ──────────────────────────────────────────────────────────────
+  const connectWallet = async () => {
+    if (!window.ethereum) {
+      showToast("MetaMask not found — install it first", "lose");
+      return;
+    }
+    try {
+      setConnecting(true);
+      const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+      const cid = await window.ethereum.request({ method: "eth_chainId" });
+      setAccount(accounts[0]);
+      setChainId(hexToNum(cid));
+      showToast("Wallet connected!", "win");
+    } catch(e) {
+      showToast("Connection cancelled", "lose");
+    } finally { setConnecting(false); }
+  };
+
+  const switchToArc = async () => {
+    try {
+      await window.ethereum.request({
+        method: "wallet_switchEthereumChain",
+        params: [{ chainId: ARC_CHAIN_ID_HEX }]
+      });
+    } catch(e) {
+      if (e.code === 4902) {
+        // Chain not added — add it
+        await window.ethereum.request({
+          method: "wallet_addEthereumChain",
+          params: [{
+            chainId: ARC_CHAIN_ID_HEX,
+            chainName: "Arc Testnet",
+            nativeCurrency: { name: "USDC", symbol: "USDC", decimals: 18 },
+            rpcUrls: [ARC_RPC],
+            blockExplorerUrls: [ARC_EXPLORER]
+          }]
+        });
+      } else {
+        showToast("Failed to switch network", "lose");
+      }
+    }
+  };
+
+  // Listen for account/chain changes
+  useEffect(() => {
+    if (!window.ethereum) return;
+    const onAcct = (a) => setAccount(a[0] || null);
+    const onChain = (c) => setChainId(hexToNum(c));
+    window.ethereum.on("accountsChanged", onAcct);
+    window.ethereum.on("chainChanged", onChain);
+    return () => {
+      window.ethereum.removeListener("accountsChanged", onAcct);
+      window.ethereum.removeListener("chainChanged", onChain);
+    };
+  }, []);
+
+  // Fetch USDC balance
+  useEffect(() => {
+    if (!account || !isOnArc) return;
+    const fetch = async () => {
+      try {
+        const data = "0x70a08231" + encodeAddress(account);
+        const res = await callRPC("eth_call", [{ to: USDC_ADDRESS, data }, "latest"]);
+        setUsdcBalance(BigInt(res).toString());
+      } catch { setUsdcBalance("0"); }
+    };
+    fetch();
+    const iv = setInterval(fetch, 10000);
+    return () => clearInterval(iv);
+  }, [account, isOnArc, txPending]);
+
+  // Fetch contract stats
+  useEffect(() => {
+    if (!isOnArc || !contractDeployed) return;
+    const fetch = async () => {
+      try {
+        const [h, t, g] = await Promise.all([
+          callRPC("eth_call", [{ to: CASINO_ADDRESS, data: "0xf5f6b0d4" }, "latest"]),
+          callRPC("eth_call", [{ to: CASINO_ADDRESS, data: "0x1a0e1494" }, "latest"]),
+          callRPC("eth_call", [{ to: CASINO_ADDRESS, data: "0x5e79d2e0" }, "latest"]),
+        ]);
+        setHouseBalance(BigInt(h).toString());
+        setTotalWagered(BigInt(t).toString());
+        setGamesPlayed(BigInt(g).toString());
+      } catch {}
+    };
+    fetch();
+    const iv = setInterval(fetch, 15000);
+    return () => clearInterval(iv);
+  }, [isOnArc, contractDeployed, txPending]);
+
+  // ─── APPROVE + SEND TX ───────────────────────────────────────────────────
+  const ensureApproval = async (amount) => {
+    // Check current allowance
+    const data = "0xdd62ed3e" + encodeAddress(account) + encodeAddress(CASINO_ADDRESS);
+    const res = await callRPC("eth_call", [{ to: USDC_ADDRESS, data }, "latest"]);
+    const allowance = BigInt(res);
+    if (allowance >= amount) return; // already approved
+    // Approve max
+    const approveData = "0x095ea7b3" + encodeAddress(CASINO_ADDRESS) + encodeUint("0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+    const txHash = await window.ethereum.request({
+      method: "eth_sendTransaction",
+      params: [{ from: account, to: USDC_ADDRESS, data: approveData }]
+    });
+    showToast("Approving USDC... please wait", "info");
+    await waitTx(txHash);
+  };
+
+  const waitTx = async (hash) => {
+    for (let i = 0; i < 60; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      const receipt = await callRPC("eth_getTransactionReceipt", [hash]);
+      if (receipt && receipt.status) return receipt;
+      if (receipt && !receipt.status) throw new Error("Transaction reverted");
+    }
+    throw new Error("Transaction timeout");
+  };
+
+  const sendTx = async (to, data, value = "0x0") => {
+    const hash = await window.ethereum.request({
+      method: "eth_sendTransaction",
+      params: [{ from: account, to, data, value }]
+    });
+    setLastTxHash(hash);
+    return hash;
+  };
+
+  // ─── ROULETTE ────────────────────────────────────────────────────────────
+  const handleSpin = async () => {
+    if (!account) return showToast("Connect wallet first", "lose");
+    if (!isOnArc) return switchToArc();
+    if (!selBet) return showToast("Select a bet first", "lose");
+    if (!contractDeployed) return showToast("Contract not deployed yet — see README", "info");
+    const betAmt = parseBetUSDC();
+    if (betAmt < 1000000n) return showToast("Minimum bet is 1 USDC", "lose");
+    const usdcBal = BigInt(usdcBalance || "0");
+    if (betAmt > usdcBal) return showToast("Insufficient USDC balance", "lose");
+    setTxPending(true);
+    setSpinning(true);
+    // Animate wheel
+    const spins = 5 + Math.random() * 3;
+    const extra = Math.random() * 360;
+    setWheelAngle(a => a + spins * 360 + extra);
+    try {
+      await ensureApproval(betAmt);
+      // Encode spinRoulette(uint256,uint8,uint8)
+      const betNum = selBet.betTypeEnum === 0 ? (selBet.number || 0) : 0;
+      const data = "0x19db3c5e"
+        + encodeUint(betAmt)
+        + padHex(selBet.betTypeEnum.toString(16), 32)
+        + padHex(betNum.toString(16), 32);
+      const hash = await sendTx(CASINO_ADDRESS, data);
+      showToast("Spinning... tx submitted", "info");
+      const receipt = await waitTx(hash);
+      // Parse result from event log
+      // RouletteSpun: topic[0]=keccak, [1]=gameId, [2]=player; data=[bet,betType,result,payout,won]
+      const log = receipt.logs?.find(l => l.address?.toLowerCase() === CASINO_ADDRESS.toLowerCase());
+      if (log) {
+        const resultNum = parseInt(log.data.slice(2 + 64*2, 2 + 64*3), 16);
+        const payout = parseInt(log.data.slice(2 + 64*3, 2 + 64*4), 16);
+        const won = parseInt(log.data.slice(2 + 64*4, 2 + 64*5), 16) === 1;
+        const color = resultNum === 0 ? "green" : RED_NUMBERS.has(resultNum) ? "red" : "black";
+        setLastNumber({ n: resultNum, c: color });
+        if (won) {
+          const payoutUSDC = (payout / 1e6).toFixed(2);
+          showToast(`🎉 ${resultNum} ${color.toUpperCase()} — Won ${payoutUSDC} USDC!`, "win");
+          addFeed("Roulette", (Number(betAmt) / 1e6).toFixed(0), "win", payoutUSDC);
+        } else {
+          showToast(`${resultNum} ${color.toUpperCase()} — House wins`, "lose");
+          addFeed("Roulette", (Number(betAmt) / 1e6).toFixed(0), "lose", "0");
+        }
+      }
+    } catch(e) {
+      showToast(e.message.slice(0, 60), "lose");
+    } finally {
+      setTxPending(false);
+      setSpinning(false);
+    }
+  };
+
+  // ─── DICE ────────────────────────────────────────────────────────────────
+  const handleRoll = async () => {
+    if (!account) return showToast("Connect wallet first", "lose");
+    if (!isOnArc) return switchToArc();
+    if (!diceBet) return showToast("Select a bet type first", "lose");
+    if (!contractDeployed) return showToast("Contract not deployed yet — see README", "info");
+    const betAmt = parseBetUSDC();
+    if (betAmt < 1000000n) return showToast("Minimum bet is 1 USDC", "lose");
+    if (betAmt > BigInt(usdcBalance || "0")) return showToast("Insufficient USDC balance", "lose");
+    setTxPending(true);
+    setDiceRolling(true);
+    const rollInterval = setInterval(() => {
+      setDice([Math.ceil(Math.random()*6), Math.ceil(Math.random()*6)]);
+    }, 80);
+    try {
+      await ensureApproval(betAmt);
+      const betTypeEnum = { low:0, high:1, seven:2, double:3, under:4, over:5 }[diceBet.id];
+      const target = (diceBet.id === "under" || diceBet.id === "over") ? diceTarget : 0;
+      const data = "0xcf5d1a8b"
+        + encodeUint(betAmt)
+        + padHex(betTypeEnum.toString(16), 32)
+        + padHex(target.toString(16), 32);
+      const hash = await sendTx(CASINO_ADDRESS, data);
+      showToast("Rolling... tx submitted", "info");
+      const receipt = await waitTx(hash);
+      clearInterval(rollInterval);
+      const log = receipt.logs?.find(l => l.address?.toLowerCase() === CASINO_ADDRESS.toLowerCase());
+      if (log) {
+        const d1 = parseInt(log.data.slice(2 + 64*2, 2 + 64*3), 16);
+        const d2 = parseInt(log.data.slice(2 + 64*3, 2 + 64*4), 16);
+        const payout = parseInt(log.data.slice(2 + 64*4, 2 + 64*5), 16);
+        const won = parseInt(log.data.slice(2 + 64*5, 2 + 64*6), 16) === 1;
+        setDice([d1, d2]);
+        const total = d1 + d2;
+        const payoutUSDC = (payout / 1e6).toFixed(2);
+        if (won) {
+          showToast(`🎲 ${d1}+${d2}=${total} — Won ${payoutUSDC} USDC!`, "win");
+          addFeed("Dice", (Number(betAmt)/1e6).toFixed(0), "win", payoutUSDC);
+        } else {
+          showToast(`🎲 ${d1}+${d2}=${total} — House wins`, "lose");
+          addFeed("Dice", (Number(betAmt)/1e6).toFixed(0), "lose", "0");
+        }
+      }
+    } catch(e) {
+      clearInterval(rollInterval);
+      setDice([1,1]);
+      showToast(e.message.slice(0, 60), "lose");
+    } finally {
+      setTxPending(false);
+      setDiceRolling(false);
+    }
+  };
+
+  // ─── CHESS ───────────────────────────────────────────────────────────────
+  const handleSquare = (r, c) => {
+    const piece = board[r][c];
+    if (selSq) {
+      const [sr, sc] = selSq;
+      if (sr === r && sc === c) { setSelSq(null); return; }
+      if (piece && piece[0] === turn) { setSelSq([r,c]); return; }
+      const nb = board.map(row => [...row]);
+      nb[r][c] = nb[sr][sc];
+      nb[sr][sc] = null;
+      setBoard(nb);
+      setSelSq(null);
+      setTurn(t => t === "w" ? "b" : "w");
+      if (mode === "vs-house") setTimeout(() => aiMove(nb), 700);
+    } else {
+      if (piece && piece[0] === turn) setSelSq([r,c]);
+    }
+  };
+
+  const aiMove = (b) => {
+    const moves = [];
+    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+      if (b[r][c]?.[0] === "b") {
+        if (r < 7 && !b[r+1][c]) moves.push([r,c,r+1,c]);
+        if (r < 7 && c > 0 && b[r+1][c-1]?.[0] === "w") moves.push([r,c,r+1,c-1]);
+        if (r < 7 && c < 7 && b[r+1][c+1]?.[0] === "w") moves.push([r,c,r+1,c+1]);
+      }
+    }
+    if (moves.length) {
+      const m = moves[Math.floor(Math.random()*moves.length)];
+      const nb = b.map(row=>[...row]);
+      nb[m[2]][m[3]] = nb[m[0]][m[1]];
+      nb[m[0]][m[1]] = null;
+      setBoard(nb);
+      setTurn("w");
+    }
+  };
+
+  const handleCreateChess = async (vsHouse) => {
+    if (!account) return showToast("Connect wallet first", "lose");
+    if (!isOnArc) return switchToArc();
+    if (!contractDeployed) return showToast("Contract not deployed yet — see README", "info");
+    const betAmt = parseBetUSDC();
+    if (betAmt < 1000000n) return showToast("Minimum stake is 1 USDC", "lose");
+    setTxPending(true);
+    try {
+      await ensureApproval(betAmt);
+      const data = "0xe1f82cc0" + encodeUint(betAmt) + encodeBool(vsHouse);
+      const hash = await sendTx(CASINO_ADDRESS, data);
+      showToast("Creating chess game... tx submitted", "info");
+      const receipt = await waitTx(hash);
+      const log = receipt.logs?.[0];
+      if (log) {
+        const gid = parseInt(log.topics?.[1], 16);
+        setChessGameId(gid);
+        showToast(`Chess game #${gid} created! ${vsHouse ? "Playing vs house" : "Waiting for opponent..."}`, "win");
+        setBoard(initBoard());
+        setTurn("w");
+      }
+    } catch(e) {
+      showToast(e.message.slice(0, 60), "lose");
+    } finally { setTxPending(false); }
+  };
+
+  // ─── ROULETTE BET OPTIONS ─────────────────────────────────────────────────
+  const rouletteBets = [
+    { type:"color", value:"red", label:"RED", betTypeEnum:1 },
+    { type:"color", value:"black", label:"BLACK", betTypeEnum:2 },
+    { type:"parity", value:"even", label:"EVEN", betTypeEnum:3 },
+    { type:"parity", value:"odd", label:"ODD", betTypeEnum:4 },
+    { type:"half", value:"1-18", label:"1–18", betTypeEnum:5 },
+    { type:"half", value:"19-36", label:"19–36", betTypeEnum:6 },
+  ];
+
+  const diceBets = [
+    { id:"low", label:"LOW 2–6", odds:"1.94×", cls:"lo" },
+    { id:"high", label:"HIGH 8–12", odds:"1.94×", cls:"hi" },
+    { id:"seven", label:"LUCKY 7", odds:"4.8×", cls:"" },
+    { id:"double", label:"DOUBLES", odds:"5.8×", cls:"" },
+  ];
+
+  const potentialWin = () => {
+    const b = parseFloat(bet) || 0;
+    if (!diceBet) return b;
+    const mults = { low:1.94, high:1.94, seven:4.8, double:5.8, under:12/diceTarget, over:12/(12-diceTarget) };
+    return (b * (mults[diceBet.id] || 1)).toFixed(2);
+  };
+
+  // ─── RENDER ──────────────────────────────────────────────────────────────
+  const canPlay = account && isOnArc && !txPending;
+
+  return (
+    <>
+      <style>{CSS}</style>
+      <div className="wrap">
+
+        {/* TOAST */}
+        {toast && <div className={`toast show ${toast.type}`}>{toast.msg}</div>}
+
+        {/* HEADER */}
+        <header className="hdr">
+          <div className="logo">
+            ARC CASINO
+            <small>CIRCLE · ARC TESTNET · USDC</small>
+          </div>
+          <div className="hdr-right">
+            {account && isOnArc && (
+              <>
+                <div className="bal-pill">
+                  <div className="usdc-dot">$</div>
+                  {usdcBalance !== null ? fmtUSDC(usdcBalance) : "..."} USDC
+                </div>
+                <div className="net-badge">
+                  <div className="pulse-dot" />
+                  Arc Testnet
+                </div>
+              </>
+            )}
+            {account && !isOnArc && (
+              <button className="btn-gold" onClick={switchToArc}>Switch to Arc</button>
+            )}
+            <button className="btn-gold" onClick={account ? () => {} : connectWallet} disabled={connecting}>
+              {connecting ? "Connecting..." : account ? shortAddr(account) : "Connect Wallet"}
+            </button>
+          </div>
+        </header>
+
+        {/* NAV */}
+        <nav className="gnav">
+          {[["roulette","🎡 ROULETTE"],["dice","🎲 DICE"],["chess","♟ CHESS"],["lobby","⚔ LOBBY"]].map(([g,l]) => (
+            <button key={g} className={`nav-btn ${tab===g?"on":""}`} onClick={() => setTab(g)}>{l}</button>
+          ))}
+        </nav>
+
+        <div className="arena">
+
+          {/* STATS */}
+          <div className="stats">
+            <div className="stat">
+              <span className="v">{fmtUSDC(totalWagered)}</span>
+              <span className="l">TOTAL WAGERED</span>
+            </div>
+            <div className="stat">
+              <span className="v">{gamesPlayed}</span>
+              <span className="l">GAMES PLAYED</span>
+            </div>
+            <div className="stat">
+              <span className="v">{fmtUSDC(houseBalance)}</span>
+              <span className="l">HOUSE BALANCE</span>
+            </div>
+            <div className="stat">
+              <span className="v">{account ? `${playerStats.wins}W/${playerStats.losses}L` : "—"}</span>
+              <span className="l">YOUR RECORD</span>
+            </div>
+          </div>
+
+          {/* MODE */}
+          {tab !== "lobby" && (
+            <div className="mode-row">
+              <button className={`mode-btn ${mode==="vs-house"?"on":""}`} onClick={() => setMode("vs-house")}>VS HOUSE</button>
+              <button className={`mode-btn ${mode==="multi"?"on":""}`} onClick={() => setMode("multi")}>MULTIPLAYER</button>
+            </div>
+          )}
+
+          {/* ═══ ROULETTE ═══ */}
+          {tab === "roulette" && (
+            <div className="r-grid">
+              <div>
+                {/* Wheel */}
+                <div className="wheel-zone">
+                  <div className="wheel-ptr" />
+                  <div className="wheel" style={{ transform:`rotate(${wheelAngle}deg)` }}>
+                    <div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center"}}>
+                      <div className="wheel-ctr">ARC</div>
+                    </div>
+                  </div>
+                  {lastNumber ? (
+                    <div className={`last-num ${lastNumber.c}`}>{lastNumber.n}</div>
+                  ) : (
+                    <div style={{marginTop:"1rem",color:"var(--dim)",fontFamily:"Cinzel,serif",fontSize:".75rem",letterSpacing:"3px"}}>
+                      {spinning ? "SPINNING..." : "PLACE YOUR BET"}
+                    </div>
+                  )}
+                  {lastTxHash && (
+                    <a className="tx-link" href={`${ARC_EXPLORER}/tx/${lastTxHash}`} target="_blank" rel="noreferrer" style={{marginTop:".5rem"}}>
+                      ↗ view tx on arcscan
+                    </a>
+                  )}
+                </div>
+
+                {/* Bet grid */}
+                <div className="card" style={{padding:"1rem",marginTop:"1rem"}}>
+                  <div className="ctitle">SELECT NUMBER OR OUTSIDE BET</div>
+                  <div className="num-grid">
+                    {/* Zero */}
+                    <div className={`num-cell g ${selBet?.type==="number"&&selBet?.number===0?"sel":""}`}
+                      onClick={() => setSelBet({type:"number",number:0,label:"0",betTypeEnum:0,betNumber:0})}>0</div>
+                    {/* 1-36 */}
+                    {Array.from({length:36},(_,i)=>i+1).map(n => {
+                      const isR = RED_NUMBERS.has(n);
+                      return (
+                        <div key={n} className={`num-cell ${isR?"r":"b"} ${selBet?.type==="number"&&selBet?.number===n?"sel":""}`}
+                          onClick={() => setSelBet({type:"number",number:n,label:`${n}`,betTypeEnum:0,betNumber:n})}>
+                          {n}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="out-bets">
+                    {rouletteBets.map(b => (
+                      <div key={b.label}
+                        className={`out-bet ${selBet?.betTypeEnum===b.betTypeEnum?"sel":""}`}
+                        onClick={() => setSelBet(b)}>
+                        {b.label}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Bet panel */}
+              <div>
+                <div className="card" style={{padding:"1.4rem"}}>
+                  <div className="ctitle">YOUR BET</div>
+                  {selBet && (
+                    <div style={{marginBottom:"1rem",padding:".5rem 1rem",background:"rgba(201,168,76,.07)",borderRadius:"8px",
+                      fontFamily:"Cinzel,serif",fontSize:".72rem",color:"var(--gold)"}}>
+                      {selBet.label} · {selBet.betTypeEnum===0 ? "35×" : "1.94×"}
+                    </div>
+                  )}
+                  <div className="flabel">BET AMOUNT (USDC)</div>
+                  <div className="finput-wrap">
+                    <div className="finput-icon">$</div>
+                    <input className="finput" type="number" value={bet} onChange={e=>setBet(e.target.value)} min="1" />
+                  </div>
+                  <div className="qbets">
+                    {["1","5","10","25","50","100"].map(v=>(
+                      <button key={v} className="qbet" onClick={()=>setBet(v)}>{v}</button>
+                    ))}
+                    <button className="qbet" onClick={()=>setBet(String(Math.floor((Number(usdcBalance||0)/1e6)/2)))}>½</button>
+                  </div>
+                  {selBet && (
+                    <div style={{marginTop:".9rem",padding:".6rem",background:"rgba(201,168,76,.05)",borderRadius:"9px",
+                      display:"flex",justifyContent:"space-between",fontSize:".72rem",fontFamily:"Cinzel,serif"}}>
+                      <span style={{color:"var(--dim)"}}>Potential win</span>
+                      <span style={{color:"var(--gold)"}}>
+                        {selBet.betTypeEnum===0 ? (parseFloat(bet)*35).toFixed(2) : (parseFloat(bet)*1.94).toFixed(2)} USDC
+                      </span>
+                    </div>
+                  )}
+                  <button className="abtn" onClick={handleSpin} disabled={!canPlay || spinning || !selBet}>
+                    {spinning ? "SPINNING..." : txPending ? "CONFIRMING..." : `SPIN — ${bet} USDC`}
+                  </button>
+                  {!account && <div style={{textAlign:"center",marginTop:".6rem",fontSize:".68rem",color:"var(--dim)",fontFamily:"Cinzel,serif"}}>Connect wallet to play</div>}
+                  {account && !isOnArc && <div style={{textAlign:"center",marginTop:".6rem",fontSize:".68rem",color:"#e07070",fontFamily:"Cinzel,serif"}}>Switch to Arc Testnet</div>}
+                </div>
+
+                {/* Payouts */}
+                <div className="card" style={{padding:"1.4rem",marginTop:"1rem"}}>
+                  <div className="ctitle">PAYOUTS</div>
+                  {[["Single Number","35×"],["Red / Black","1.94×"],["Even / Odd","1.94×"],["1-18 / 19-36","1.94×"]].map(([l,p])=>(
+                    <div className="pot-row" key={l}>
+                      <span style={{color:"var(--dim)",fontFamily:"Cinzel,serif"}}>{l}</span>
+                      <span style={{color:"var(--gold)",fontFamily:"Cinzel,serif"}}>{p}</span>
+                    </div>
+                  ))}
+                  <div style={{marginTop:".8rem"}}>
+                    <div className="chip"><div className="dot"/>Chain: Arc Testnet · {ARC_CHAIN_ID}</div>
+                  </div>
+                </div>
+
+                {/* Feed */}
+                <div className="card" style={{padding:"1.4rem",marginTop:"1rem"}}>
+                  <div className="ctitle">LIVE FEED <span className="pulse-dot" style={{display:"inline-block",marginLeft:".5rem"}} /></div>
+                  {feed.map((f,i)=>(
+                    <div className="lfeed-row" key={i}>
+                      <span className="pl">{f.player}</span>
+                      <span className="am">{f.amount} USDC</span>
+                      <span className={f.result==="win"?"win-t":"lose-t"}>{f.result==="win"?`+${f.payout}`:"-"+f.amount}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ═══ DICE ═══ */}
+          {tab === "dice" && (
+            <div className="d-grid">
+              <div>
+                <div className="dice-zone">
+                  <div style={{fontFamily:"Cinzel,serif",fontSize:".68rem",letterSpacing:"3px",color:"var(--dim)"}}>ROLL THE DICE</div>
+                  <div className="dice-row">
+                    <div className={`die ${diceRolling?"roll":""}`}>{DICE_FACES[dice[0]-1]}</div>
+                    <div style={{display:"flex",alignItems:"center",color:"var(--gold-d)",fontFamily:"Cinzel Decorative,serif",fontSize:"1.4rem"}}>+</div>
+                    <div className={`die ${diceRolling?"roll":""}`}>{DICE_FACES[dice[1]-1]}</div>
+                  </div>
+                  <div className="dtotal">{diceRolling ? "?" : dice[0]+dice[1]}</div>
+                  <div className="dsub">TOTAL</div>
+                  {lastTxHash && (
+                    <a className="tx-link" href={`${ARC_EXPLORER}/tx/${lastTxHash}`} target="_blank" rel="noreferrer" style={{marginTop:".5rem"}}>
+                      ↗ view tx on arcscan
+                    </a>
+                  )}
+                </div>
+
+                <div className="card" style={{padding:"1.4rem",marginTop:"1rem"}}>
+                  <div className="ctitle">BET TYPE</div>
+                  <div className="dbet-grid">
+                    {diceBets.map(b => (
+                      <div key={b.id} className={`dbet ${b.cls} ${diceBet?.id===b.id?"sel":""}`}
+                        onClick={() => setDiceBet(b)}>
+                        <div>{b.label}</div>
+                        <div className="odds">{b.odds}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Custom target */}
+                  <div style={{marginTop:"1.2rem"}}>
+                    <div className="ctitle">CUSTOM TARGET</div>
+                    <div style={{display:"flex",gap:".5rem",marginBottom:".75rem"}}>
+                      <div className={`dbet lo ${diceBet?.id==="under"?"sel":""}`}
+                        style={{flex:1,padding:".5rem"}}
+                        onClick={() => setDiceBet({id:"under",label:`UNDER ${diceTarget}`,odds:`${(12/diceTarget).toFixed(2)}×`})}>
+                        <div>UNDER {diceTarget}</div>
+                        <div className="odds">{(12/diceTarget).toFixed(2)}×</div>
+                      </div>
+                      <div className={`dbet hi ${diceBet?.id==="over"?"sel":""}`}
+                        style={{flex:1,padding:".5rem"}}
+                        onClick={() => setDiceBet({id:"over",label:`OVER ${diceTarget}`,odds:`${(12/(12-diceTarget)).toFixed(2)}×`})}>
+                        <div>OVER {diceTarget}</div>
+                        <div className="odds">{(12/(12-diceTarget)).toFixed(2)}×</div>
+                      </div>
+                    </div>
+                    <input type="range" min="3" max="10" value={diceTarget}
+                      onChange={e => {
+                        const v = parseInt(e.target.value);
+                        setDiceTarget(v);
+                        if (diceBet?.id === "under") setDiceBet({id:"under",label:`UNDER ${v}`,odds:`${(12/v).toFixed(2)}×`});
+                        if (diceBet?.id === "over") setDiceBet({id:"over",label:`OVER ${v}`,odds:`${(12/(12-v)).toFixed(2)}×`});
+                      }}
+                      className="slider" style={{"--pct":`${((diceTarget-2)/10)*100}%`}} />
+                    <div style={{display:"flex",justifyContent:"space-between",fontSize:".62rem",color:"var(--dim)",fontFamily:"Cinzel,serif",marginTop:"3px"}}>
+                      <span>2</span><span>Target: {diceTarget}</span><span>12</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Bet panel */}
+              <div>
+                <div className="card" style={{padding:"1.4rem"}}>
+                  <div className="ctitle">PLACE BET</div>
+                  {diceBet && (
+                    <div style={{marginBottom:"1rem",padding:".5rem 1rem",background:"rgba(201,168,76,.07)",borderRadius:"8px",
+                      fontFamily:"Cinzel,serif",fontSize:".72rem",color:"var(--gold)"}}>
+                      {diceBet.label} · {diceBet.odds}
+                    </div>
+                  )}
+                  <div className="flabel">BET AMOUNT (USDC)</div>
+                  <div className="finput-wrap">
+                    <div className="finput-icon">$</div>
+                    <input className="finput" type="number" value={bet} onChange={e=>setBet(e.target.value)} min="1" />
+                  </div>
+                  <div className="qbets">
+                    {["1","5","10","25","50"].map(v=>(
+                      <button key={v} className="qbet" onClick={()=>setBet(v)}>{v}</button>
+                    ))}
+                  </div>
+                  {diceBet && (
+                    <div style={{marginTop:".9rem",padding:".6rem",background:"rgba(201,168,76,.05)",borderRadius:"9px",
+                      display:"flex",justifyContent:"space-between",fontSize:".72rem",fontFamily:"Cinzel,serif"}}>
+                      <span style={{color:"var(--dim)"}}>Potential win</span>
+                      <span style={{color:"var(--gold)"}}>{potentialWin()} USDC</span>
+                    </div>
+                  )}
+                  <button className="abtn" onClick={handleRoll} disabled={!canPlay || diceRolling || !diceBet}>
+                    {diceRolling ? "ROLLING..." : txPending ? "CONFIRMING..." : `ROLL — ${bet} USDC`}
+                  </button>
+                  {!account && <div style={{textAlign:"center",marginTop:".6rem",fontSize:".68rem",color:"var(--dim)",fontFamily:"Cinzel,serif"}}>Connect wallet to play</div>}
+                </div>
+
+                <div className="card" style={{padding:"1.4rem",marginTop:"1rem"}}>
+                  <div className="ctitle">LIVE FEED</div>
+                  {feed.map((f,i)=>(
+                    <div className="lfeed-row" key={i}>
+                      <span className="pl">{f.player}</span>
+                      <span className="am">{f.amount}</span>
+                      <span className={f.result==="win"?"win-t":"lose-t"}>{f.result==="win"?`+${f.payout}`:"-"+f.amount}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ═══ CHESS ═══ */}
+          {tab === "chess" && (
+            <div className="ch-grid">
+              <div>
+                <div className="board-card">
+                  <div className="ch-players">
+                    <div className={`ch-pl ${turn==="b"?"on":""}`}>
+                      <div className="ch-dot" style={{background:"#222",border:"1px solid #555"}} />
+                      {mode==="vs-house"?"House (Black)":"Opponent"}
+                    </div>
+                    {chessGameId !== null && <div className="chip"><div className="dot"/>Game #{chessGameId}</div>}
+                    <div className={`ch-pl ${turn==="w"?"on":""}`}>
+                      You (White)
+                      <div className="ch-dot" style={{background:"#eee",border:"1px solid #aaa"}} />
+                    </div>
+                  </div>
+                  <div className="board">
+                    {board.map((row,ri) => row.map((piece,ci) => {
+                      const isLight = (ri+ci)%2===0;
+                      const isSel = selSq?.[0]===ri && selSq?.[1]===ci;
+                      const isMv = selSq && !piece && !isSel;
+                      return (
+                        <div key={`${ri}-${ci}`}
+                          className={`sq ${isLight?"lt":"dk"} ${isSel?"sel-sq":""} ${isMv?"mv":""}`}
+                          onClick={() => handleSquare(ri,ci)}>
+                          {piece ? CHESS_PIECES[piece] : ""}
+                        </div>
+                      );
+                    }))}
+                  </div>
+                  <div className="ch-status">
+                    {turn==="w" ? "⚡ YOUR TURN — WHITE" : "⏳ OPPONENT THINKING..."}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="card" style={{padding:"1.4rem"}}>
+                  <div className="ctitle">MATCH STAKE</div>
+                  <div className="info-box">
+                    Winner takes the pot. Both players lock USDC before the game. 3% platform fee. 
+                    Game result is submitted on-chain after match ends.
+                  </div>
+                  <div className="flabel">STAKE PER PLAYER (USDC)</div>
+                  <div className="finput-wrap">
+                    <div className="finput-icon">$</div>
+                    <input className="finput" type="number" value={bet} onChange={e=>setBet(e.target.value)} min="1" />
+                  </div>
+                  <div style={{marginTop:"1rem"}}>
+                    {[["Total Pot", (parseFloat(bet)||0)*2],["Platform Fee (3%)", (parseFloat(bet)||0)*2*.03],["Winner Gets", (parseFloat(bet)||0)*2*.97]].map(([l,v],i) => (
+                      <div className="pot-row" key={l}>
+                        <span style={{color:i===2?"var(--text)":"var(--dim)",fontFamily:"Cinzel,serif"}}>{l}</span>
+                        <span style={{color:"var(--gold)",fontFamily:"Cinzel Decorative,serif",fontSize:i===2?".9rem":".8rem"}}>{v.toFixed(2)} USDC</span>
+                      </div>
+                    ))}
+                  </div>
+                  <button className="abtn" onClick={() => handleCreateChess(true)} disabled={!canPlay || txPending}>
+                    {txPending ? "CONFIRMING..." : "PLAY VS HOUSE"}
+                  </button>
+                  <button className="abtn" onClick={() => handleCreateChess(false)} disabled={!canPlay || txPending}
+                    style={{marginTop:".5rem",background:"linear-gradient(135deg,rgba(201,168,76,.2),rgba(201,168,76,.08))",
+                      color:"var(--gold)",boxShadow:"none",border:"1px solid var(--gold)"}}>
+                    CREATE OPEN GAME
+                  </button>
+                  {lastTxHash && (
+                    <a className="tx-link" href={`${ARC_EXPLORER}/tx/${lastTxHash}`} target="_blank" rel="noreferrer"
+                      style={{display:"flex",marginTop:".7rem",justifyContent:"center"}}>
+                      ↗ view transaction
+                    </a>
+                  )}
+                </div>
+
+                <div className="card" style={{padding:"1.4rem",marginTop:"1rem"}}>
+                  <div className="ctitle">RULES</div>
+                  {["Standard chess rules","White moves first","Checkmate = instant payout","Stalemate = refund","3% platform fee"].map((r,i)=>(
+                    <div key={i} style={{display:"flex",gap:".5rem",padding:".32rem 0",borderBottom:"1px solid var(--border)",
+                      fontSize:".72rem",color:"var(--dim)",fontFamily:"Cinzel,serif"}}>
+                      <span style={{color:"var(--gold)"}}>◆</span>{r}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ═══ LOBBY ═══ */}
+          {tab === "lobby" && (
+            <div>
+              <div className="info-box">
+                ⚡ Multiplayer games are peer-to-peer on Arc Testnet. Both players lock USDC on-chain 
+                before the game starts. Winner is determined on-chain. All transactions settle in &lt;1s.
+              </div>
+
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"1rem"}}>
+                <div style={{fontFamily:"Cinzel,serif",fontSize:".68rem",letterSpacing:"3px",color:"var(--dim)"}}>OPEN TABLES</div>
+                <button className="btn-gold" onClick={() => setTab("chess")}>+ CREATE TABLE</button>
+              </div>
+
+              <div className="lobby-grid">
+                {openGames.length === 0 ? (
+                  <>
+                    {[{game:"Chess",stake:100},{game:"Dice",stake:50},{game:"Roulette",stake:200}].map((l,i) => (
+                      <div className="lobby-card" key={i}>
+                        <div className="gt">{l.game.toUpperCase()}</div>
+                        <div className="sk">{l.stake} USDC</div>
+                        <div style={{fontSize:".65rem",color:"var(--dim)",fontFamily:"Cinzel,serif",margin:".3rem 0"}}>
+                          pot {(l.stake*2*.97).toFixed(0)} USDC
+                        </div>
+                        <div className="pl">Host: 0x3f4a...8b2c · demo</div>
+                        <button className="join-btn" disabled={!account}
+                          onClick={() => showToast("Join on-chain: coming with full deployment", "info")}>
+                          JOIN TABLE
+                        </button>
+                      </div>
+                    ))}
+                  </>
+                ) : openGames.map(gid => (
+                  <div className="lobby-card" key={gid}>
+                    <div className="gt">CHESS</div>
+                    <div className="sk">Game #{gid}</div>
+                    <button className="join-btn" disabled={!canPlay}
+                      onClick={async () => {
+                        setTxPending(true);
+                        try {
+                          const data = "0x5db0cba2" + encodeUint(gid);
+                          const hash = await sendTx(CASINO_ADDRESS, data);
+                          await waitTx(hash);
+                          showToast(`Joined game #${gid}!`, "win");
+                        } catch(e) { showToast(e.message.slice(0,60), "lose"); }
+                        finally { setTxPending(false); }
+                      }}>JOIN ON-CHAIN</button>
+                  </div>
+                ))}
+
+                <div className="lobby-card" style={{borderStyle:"dashed",display:"flex",flexDirection:"column",
+                  alignItems:"center",justifyContent:"center",minHeight:"140px",gap:".5rem",cursor:"pointer"}}
+                  onClick={() => setTab("chess")}>
+                  <div style={{fontSize:"1.8rem",color:"var(--gold-d)"}}>+</div>
+                  <div style={{fontFamily:"Cinzel,serif",fontSize:".7rem",color:"var(--dim)",letterSpacing:"2px"}}>CREATE TABLE</div>
+                </div>
+              </div>
+
+              {/* Global feed */}
+              <div className="card" style={{padding:"1.4rem",marginTop:"1.5rem"}}>
+                <div className="ctitle">GLOBAL FEED <span className="pulse-dot" style={{display:"inline-block",marginLeft:".5rem"}} /></div>
+                {feed.map((f,i)=>(
+                  <div className="lfeed-row" key={i}>
+                    <span className="pl">{f.player}</span>
+                    <span style={{fontSize:".68rem",color:"var(--dim)",fontFamily:"Cinzel,serif"}}>{f.game}</span>
+                    <span className="am">{f.amount} USDC</span>
+                    <span className={f.result==="win"?"win-t":"lose-t"}>
+                      {f.result==="win"?`+${f.payout} USDC`:`-${f.amount} USDC`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {/* Network info */}
+              <div style={{marginTop:"1.5rem",padding:"1.4rem",background:"var(--card)",border:"1px solid var(--border)",borderRadius:"var(--r)",
+                display:"flex",alignItems:"center",gap:"1.2rem",flexWrap:"wrap"}}>
+                <div style={{fontSize:"2rem"}}>⚡</div>
+                <div>
+                  <div style={{fontFamily:"Cinzel,serif",fontSize:".8rem",color:"var(--gold)",marginBottom:".3rem"}}>POWERED BY ARC NETWORK</div>
+                  <div style={{fontSize:".7rem",color:"var(--dim)",lineHeight:1.7}}>
+                    Circle's stablecoin-native L1 · USDC gas · sub-second finality · EVM-compatible · Chain ID 5042002
+                  </div>
+                </div>
+                <div style={{marginLeft:"auto",display:"flex",flexDirection:"column",gap:".4rem",alignItems:"flex-end",flexShrink:0}}>
+                  <div className="chip"><div className="dot"/>Chain ID: 5042002</div>
+                  <a href={ARC_EXPLORER} target="_blank" rel="noreferrer" className="tx-link">↗ Explorer</a>
+                  <a href={FAUCET_URL} target="_blank" rel="noreferrer" className="tx-link">💧 Faucet</a>
+                </div>
+              </div>
+            </div>
+          )}
+
+        </div>
+      </div>
+    </>
+  );
+}

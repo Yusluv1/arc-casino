@@ -1,0 +1,167 @@
+# 🎰 ArcCasino
+
+> On-chain casino built on Arc Network — powered by USDC, sub-second finality, EVM compatible.
+
+**Live Contract:** `0xd791477567d7765395EdFaC2E3D87135d2742c11`
+**Network:** Arc Testnet (Chain ID: 5042002)
+**Explorer:** https://testnet.arcscan.app/address/0xd791477567d7765395EdFaC2E3D87135d2742c11
+
+---
+
+## 🎮 Games
+
+| Game | Type | Payout |
+|------|------|--------|
+| Roulette | Single number, Red/Black, Even/Odd, 1-18/19-36 | Up to 35× |
+| Dice | Low, High, Lucky 7, Doubles, Custom target | Up to 5.8× |
+| Chess | Stake-based PvP or vs House | 1.94× (winner takes pot) |
+
+---
+
+## 🚀 Quick Start — Run Locally
+
+### Requirements
+- Node.js 18+ → https://nodejs.org
+- MetaMask browser extension → https://metamask.io/download
+
+### Steps
+
+```bash
+# 1. Install dependencies
+npm install
+
+# 2. Start development server
+npm run dev
+
+# 3. Open http://localhost:3000 in your browser
+```
+
+### Connect your wallet
+1. Open MetaMask → Add Network → Add manually:
+   - **Name:** Arc Testnet
+   - **RPC:** https://rpc.testnet.arc.network
+   - **Chain ID:** 5042002
+   - **Symbol:** USDC
+   - **Explorer:** https://testnet.arcscan.app
+
+2. Get free testnet USDC → https://faucet.circle.com
+
+3. Click "Connect Wallet" in the casino
+
+---
+
+## 🌐 Deploy to Netlify (Recommended — Free)
+
+### Option A: Drag & Drop (No account needed)
+1. Run `npm run build` — this creates a `dist/` folder
+2. Go to https://app.netlify.com/drop
+3. Drag the `dist/` folder onto the page
+4. Your casino is live instantly!
+
+### Option B: Netlify with GitHub (Auto-deploys)
+1. Push this folder to a GitHub repository
+2. Go to https://netlify.com → New site from Git
+3. Connect your repo → build command: `npm run build` → publish dir: `dist`
+4. Deploy!
+
+---
+
+## ▲ Deploy to Vercel
+
+```bash
+# Install Vercel CLI
+npm install -g vercel
+
+# Deploy
+vercel
+
+# Follow the prompts — done!
+```
+
+---
+
+## 📁 Project Structure
+
+```
+arc-casino/
+├── contracts/
+│   ├── ArcCasino.sol          ← Smart contract (deployed to Arc Testnet)
+│   └── USDC.sol               ← Helper interface for Remix interactions
+├── src/
+│   ├── main.jsx               ← React entry point
+│   └── ArcCasino-dApp.jsx     ← Full casino frontend
+├── public/
+│   ├── index.html             ← HTML template
+│   └── favicon.svg            ← Casino logo
+├── index.html                 ← Vite entry point
+├── package.json               ← Dependencies
+├── vite.config.js             ← Build config
+├── netlify.toml               ← Netlify config
+├── vercel.json                ← Vercel config
+└── README.md                  ← This file
+```
+
+---
+
+## 🔑 Key Addresses (Arc Testnet)
+
+| Contract | Address |
+|----------|---------|
+| ArcCasino | `0xd791477567d7765395EdFaC2E3D87135d2742c11` |
+| USDC | `0x3600000000000000000000000000000000000000` |
+
+---
+
+## 💰 House Management (Admin Only)
+
+Do all of these in **Remix IDE** → https://remix.ethereum.org
+
+### Deposit house funds
+```
+Function: depositHouseFunds
+Input:    10000000   (= 10 USDC)
+          50000000   (= 50 USDC)
+          100000000  (= 100 USDC)
+```
+
+### Withdraw fees
+```
+Function: withdrawHouseFunds
+Input:    amount in USDC (6 decimals)
+```
+
+### Resolve chess game (after match ends)
+```
+Function: resolveChessGame
+Input:    gameId (number), winnerAddress (0x...)
+          Use address(0) = 0x000...000 for a draw/refund
+```
+
+---
+
+## 🔧 USDC Approval (Required Before First Deposit)
+
+In Remix, load `contracts/USDC.sol` → compile → At Address: `0x3600000000000000000000000000000000000000`
+
+Then call `approve`:
+- **spender:** `0xd791477567d7765395EdFaC2E3D87135d2742c11`
+- **amount:** `115792089237316195423570985008687907853269984665640564039457584007913129639935`
+
+---
+
+## 🌍 Arc Network
+
+| Property | Value |
+|----------|-------|
+| Chain ID | 5042002 |
+| RPC | https://rpc.testnet.arc.network |
+| Explorer | https://testnet.arcscan.app |
+| Faucet | https://faucet.circle.com |
+| Discord | https://discord.com/invite/buildonarc |
+| Docs | https://docs.arc.network |
+
+---
+
+## 📄 License
+
+MIT — build freely, deploy everywhere.
